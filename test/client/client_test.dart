@@ -384,6 +384,64 @@ void main() {
       });
     });
 
+    test(
+      'a superseded onOpen cannot send a message or an RPC on the new socket',
+      () {
+        fake((async) {
+          final server = FakeWebSocketServer();
+          final release = Completer<void>();
+          Object? pushError;
+          Object? rpcError;
+          var opens = 0;
+          final client = WebSocketClient.json(
+            options: WebSocketOptions(
+              transport: server,
+              rpc: const WebSocketJsonRpc(),
+              onOpen: (c) async {
+                final attempt = ++opens;
+                await c.push({'subscribe': attempt});
+                if (attempt != 1) return;
+                await release.future;
+                await c
+                    .push({'stale': 'push'})
+                    .then<void>(
+                      (_) {},
+                      onError: (Object error) => pushError = error,
+                    );
+                await c
+                    .rpc({'stale': 'rpc'})
+                    .then<void>(
+                      (_) {},
+                      onError: (Object error) => rpcError = error,
+                    );
+              },
+            ),
+          );
+          client.connect('ws://t');
+          async.flushMicrotasks();
+          server.last.drop();
+          async.flushMicrotasks();
+          async.elapse((client.state as WebSocketState$Reconnecting).delay);
+          expect(client.state.isOpen, isTrue);
+
+          release.complete();
+          async.flushMicrotasks();
+          expect(server.last.received, ['{"subscribe":2}']);
+          expect(pushError, isA<WebSocketNotConnectedException>());
+          expect(
+            rpcError,
+            isA<WebSocketRpcException>().having(
+              (error) => error.failure,
+              'failure',
+              WebSocketRpcFailure.disconnected,
+            ),
+          );
+          expect(client.metrics.pendingRpc, 0);
+          client.close();
+        });
+      },
+    );
+
     test('reconnects with backoff after the connection drops', () {
       fake((async) {
         final server = FakeWebSocketServer();

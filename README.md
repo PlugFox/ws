@@ -416,7 +416,9 @@ In the browser, put the token in the URL instead (`url.replace(queryParameters:
 
 Nothing is replayed after a reconnect: the server forgot the old
 connection's subscriptions. Keep them in the app and send them again from
-`onOpen`, so they are in place before anything else is sent.
+`onOpen`. The client supplied to the hook belongs to that connection.
+If the connection drops during an asynchronous hook, later sends through
+that hook fail.
 
 ```dart
 final channels = <String>{};

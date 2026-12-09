@@ -535,7 +535,7 @@ final class WebSocketClientImpl<T> implements WebSocketClient<T> {
     final onOpen = _options.onOpen;
     if (onOpen != null) {
       try {
-        await onOpen(this);
+        await onOpen(_ConnectionClient(this, session));
       } on Object catch (e) {
         if (!stillWanted()) return;
         session.fail(
@@ -782,18 +782,23 @@ final class WebSocketClientImpl<T> implements WebSocketClient<T> {
 
   // --- send ------------------------------------------------------------------
 
-  TransportConnection? get _openConnection {
-    final session = _session;
-    if (session == null || !session.transportOpen || session.byUser) {
+  TransportConnection? _openConnection(_Session<T>? session) {
+    if (session == null ||
+        !identical(_session, session) ||
+        !session.transportOpen ||
+        session.byUser ||
+        session.failure != null) {
       return null;
     }
     return session.connection;
   }
 
   @override
-  Future<void> push(T data) {
-    final connection = _openConnection;
-    if (connection == null) {
+  Future<void> push(T data) => _push(_session, data);
+
+  Future<void> _push(_Session<T>? session, T data) {
+    final connection = _openConnection(session);
+    if (session == null || connection == null) {
       return Future<void>.error(
         _closed
             ? const WebSocketNotConnectedException('The client is closed')
@@ -817,29 +822,36 @@ final class WebSocketClientImpl<T> implements WebSocketClient<T> {
     _sent++;
     final buffered = connection.bufferedAmount;
     if (buffered <= _options.sendHighWaterMark) return Future<void>.value();
-    final drained = _session!.waitForDrain();
+    if (!identical(_openConnection(session), connection)) {
+      return Future<void>.error(
+        const WebSocketNotConnectedException('The connection was lost'),
+      );
+    }
+    final drained = session.waitForDrain();
     connection.requestDrain();
     return drained;
   }
 
   @override
-  Future<T> rpc(T data, {Duration? timeout}) {
+  Future<T> rpc(T data, {Duration? timeout}) =>
+      _rpc(_session, data, timeout: timeout);
+
+  Future<T> _rpc(_Session<T>? session, T data, {Duration? timeout}) {
     final handler = _options.rpc;
     assert(handler != null, 'rpc() needs WebSocketOptions.rpc');
     if (handler == null) {
       return Future<T>.error(StateError('rpc() needs WebSocketOptions.rpc'));
     }
-    if (_openConnection == null) {
-      return Future<T>.error(
-        WebSocketRpcException(
-          'Not connected',
-          failure: _closed
-              ? WebSocketRpcFailure.closed
-              : WebSocketRpcFailure.disconnected,
-          cause: const WebSocketNotConnectedException('Not connected'),
-        ),
-      );
-    }
+    Future<T> disconnected() => Future<T>.error(
+      WebSocketRpcException(
+        'Not connected',
+        failure: _closed
+            ? WebSocketRpcFailure.closed
+            : WebSocketRpcFailure.disconnected,
+        cause: const WebSocketNotConnectedException('Not connected'),
+      ),
+    );
+    if (_openConnection(session) == null) return disconnected();
     final Object id;
     final T message;
     try {
@@ -847,6 +859,8 @@ final class WebSocketClientImpl<T> implements WebSocketClient<T> {
     } on Object catch (e, s) {
       return Future<T>.error(e, s);
     }
+    // The encoder may synchronously replace its connection.
+    if (_openConnection(session) == null) return disconnected();
     if (_calls.containsKey(id)) {
       return Future<T>.error(
         ArgumentError.value(id, 'id', 'An RPC call with this id is pending'),
@@ -858,7 +872,7 @@ final class WebSocketClientImpl<T> implements WebSocketClient<T> {
     );
     _calls[id] = call;
     _armRpcTimer(call.deadline);
-    push(message).catchError((Object e, StackTrace s) {
+    _push(session, message).catchError((Object e, StackTrace s) {
       if (identical(_calls[id], call)) {
         _calls.remove(id);
         _disarmRpcTimerIfIdle();
@@ -973,7 +987,7 @@ final class WebSocketClientImpl<T> implements WebSocketClient<T> {
   @override
   Future<void> ping({Duration? timeout}) {
     final session = _session;
-    final connection = _openConnection;
+    final connection = _openConnection(session);
     if (session == null || connection == null) {
       return Future<void>.error(
         const WebSocketNotConnectedException('Not connected'),
@@ -1083,6 +1097,21 @@ final class _PendingCall<T> {
   /// On the client's monotonic RPC clock.
   final Duration deadline;
   final Completer<T> completer = Completer<T>();
+}
+
+/// The client's sending interface, scoped to the connection running onOpen.
+final class _ConnectionClient<T> implements WebSocketClientInterface<T> {
+  const _ConnectionClient(this._client, this._session);
+
+  final WebSocketClientImpl<T> _client;
+  final _Session<T> _session;
+
+  @override
+  Future<void> push(T data) => _client._push(_session, data);
+
+  @override
+  Future<T> rpc(T data, {Duration? timeout}) =>
+      _client._rpc(_session, data, timeout: timeout);
 }
 
 /// One connection attempt and, if it opens, the connection. Stale sessions

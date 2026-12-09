@@ -340,7 +340,7 @@ final class WebSocketOptions<T> {
   /// Awaited after the transport opened and before the state becomes open.
   /// Messages can already be pushed here (authenticate, resubscribe). If it
   /// throws, the connection is dropped and the failure goes through the
-  /// reconnect policy.
+  /// reconnect policy. The supplied client sends on this connection only.
   final FutureOr<void> Function(WebSocketClientInterface<T> client)? onOpen;
 
   /// Called for every incoming message, before the `messages` stream.
