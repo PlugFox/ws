@@ -343,6 +343,47 @@ void main() {
   });
 
   group('reconnect', () {
+    test('reconnect calls onOpen again without replaying pending writes', () {
+      fake((async) {
+        final server = FakeWebSocketServer();
+        final resumed = Completer<void>();
+        var opens = 0;
+        final client = WebSocketClient.text(
+          options: WebSocketOptions(
+            transport: server,
+            sendHighWaterMark: 100,
+            onOpen: (c) async {
+              await c.push('subscribe');
+              if (++opens == 2) await resumed.future;
+            },
+          ),
+        );
+        client.connect('ws://t');
+        async.flushMicrotasks();
+        expect(server.last.received, ['subscribe']);
+
+        server.last.bufferedAmount = 500;
+        Object? failure;
+        client
+            .push('unconfirmed write')
+            .then<void>((_) {}, onError: (Object error) => failure = error);
+        expect(server.last.received, ['subscribe', 'unconfirmed write']);
+        server.last.drop();
+        async.flushMicrotasks();
+        expect(failure, isA<WebSocketNotConnectedException>());
+        final retry = client.state as WebSocketState$Reconnecting;
+        async.elapse(retry.delay);
+
+        expect(client.state.isOpen, isFalse);
+        expect(server.last.received, ['subscribe']);
+        resumed.complete();
+        async.flushMicrotasks();
+        expect(client.state.isOpen, isTrue);
+        expect(server.last.received, ['subscribe']);
+        client.close();
+      });
+    });
+
     test('reconnects with backoff after the connection drops', () {
       fake((async) {
         final server = FakeWebSocketServer();
